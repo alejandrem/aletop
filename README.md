@@ -60,17 +60,19 @@ La lista de procesos se ordena por actividad de CPU desde la lectura anterior. E
 Ale Top es un monitor inspirado en btop, no un clon completo: todavía no incluye toda la configuración, navegación, filtros ni personalización de btop.
 ## Windows
 
-La primera versión para Windows usa PowerShell y clases CIM integradas para leer
-carga de CPU, memoria, discos locales, procesos, tiempo encendido y porcentaje
-de batería cuando Windows la expone. Abre PowerShell en la carpeta del proyecto
-y ejecuta:
+La versión para Windows usa PowerShell y clases CIM integradas para leer carga
+de CPU e hilos lógicos, memoria, discos locales, procesos, tiempo encendido,
+porcentaje de batería cuando Windows la expone y estadísticas de red. Si está
+disponible `nvidia-smi`, también muestra uso, memoria, temperatura y potencia de
+la GPU NVIDIA. Abre PowerShell en la carpeta del proyecto y ejecuta:
 
 ```powershell
 cargo build --release --bin aletop
 .\target\release\aletop.exe
 ```
 
-Las temperaturas dependen del hardware y sus controladores. En esta primera
-versión no están disponibles las tasas de red ni varias lecturas específicas de
-Linux. El control de ventiladores está deshabilitado en Windows mientras se
-investiga una interfaz compatible con cada modelo.
+Las temperaturas dependen del hardware y sus controladores. Las lecturas de
+GPU NVIDIA requieren `nvidia-smi`; algunas métricas específicas de Linux y el
+uso de la GPU integrada pueden no estar disponibles. El control de ventiladores
+está deshabilitado en Windows mientras se investiga una interfaz compatible con
+cada modelo.

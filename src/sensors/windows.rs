@@ -1,20 +1,56 @@
 //! Windows sensor adapter. PowerShell and built-in CIM classes provide a
 //! dependency-free first Windows backend; fan control is intentionally absent.
 
-use super::{DiskInfo, MemoryInfo, ProcessInfo, Sensors};
+use super::{DiskInfo, MemoryInfo, NetworkInfo, ProcessInfo, Sensors};
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 static PROCESS_CPU: OnceLock<Mutex<(Option<Instant>, HashMap<u32, f64>)>> = OnceLock::new();
+static NETWORK_PREVIOUS: OnceLock<Mutex<Option<NetworkSnapshot>>> = OnceLock::new();
+static NVME_QUERY_TICK: AtomicUsize = AtomicUsize::new(0);
+static NVME_TEMP_CACHE: OnceLock<Mutex<Option<f64>>> = OnceLock::new();
+static DXGI_ADAPTERS: OnceLock<HashMap<u64, (String, u32)>> = OnceLock::new();
+
+struct NetworkSnapshot {
+    interface: String,
+    received: u64,
+    sent: u64,
+    sampled_at: Instant,
+    peak_download: f64,
+    peak_upload: f64,
+}
+
+struct GpuMetrics {
+    name: String,
+    temperature: Option<f64>,
+    usage: Option<f64>,
+    memory_usage: Option<f64>,
+    power: Option<f64>,
+}
 
 pub(super) fn read() -> Sensors {
     let mut sensors = Sensors::empty();
-    sensors.gpu_temp = super::read_nvidia_temp();
+    sensors.nvme_temp = *NVME_TEMP_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let gpu = read_nvidia_metrics();
+    if let Some(gpu) = &gpu {
+        sensors.gpu_model = gpu.name.clone();
+        sensors.gpu_temp = gpu.temperature;
+        sensors.gpu_usage = gpu.usage.map(super::smoothing::smooth_gpu_usage);
+        sensors.gpu_mem_usage = gpu.memory_usage.map(super::smoothing::smooth_gpu_mem_usage);
+        sensors.gpu_power = gpu.power.map(super::smoothing::smooth_gpu_power);
+    }
+    let mut gpu_engine_usage: HashMap<(u64, usize), f64> = HashMap::new();
     let Some(output) = query() else { return sensors };
     let mut process_samples = Vec::new();
+    let mut core_samples = Vec::new();
+    let mut network_sample = None;
 
     for line in output.lines() {
         let fields: Vec<&str> = line.split('|').collect();
@@ -23,6 +59,11 @@ pub(super) fn read() -> Sensors {
                 sensors.cpu_usage = number(fields[1]).unwrap_or(0.0);
                 sensors.cpu_cores = number(fields[2]).unwrap_or(0.0) as usize;
                 sensors.cpu_model = fields[3].to_string();
+            }
+            Some("CORE") if fields.len() >= 3 => {
+                if let (Ok(index), Some(usage)) = (fields[1].parse::<usize>(), number(fields[2])) {
+                    core_samples.push((index, usage.clamp(0.0, 100.0)));
+                }
             }
             Some("MEM") if fields.len() >= 3 => {
                 let total = number(fields[1]).unwrap_or(0.0) / GIB;
@@ -65,8 +106,62 @@ pub(super) fn read() -> Sensors {
             Some("TEMP") if fields.len() >= 2 => {
                 sensors.acpi_temp = number(fields[1]);
             }
+            Some("NVME") if fields.len() >= 2 => {
+                sensors.nvme_temp = number(fields[1]);
+                *NVME_TEMP_CACHE
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = sensors.nvme_temp;
+            }
+            Some("GPUENG") if fields.len() >= 5 => {
+                if let (Ok(high), Ok(low), Ok(engine), Some(usage)) = (
+                    u32::from_str_radix(fields[1].trim_start_matches("0x"), 16),
+                    u32::from_str_radix(fields[2].trim_start_matches("0x"), 16),
+                    fields[3].parse::<usize>(),
+                    number(fields[4]),
+                ) {
+                    let luid = (u64::from(high) << 32) | u64::from(low);
+                    let value = gpu_engine_usage.entry((luid, engine)).or_default();
+                    *value = (*value + usage.max(0.0)).min(100.0);
+                }
+            }
+            Some("NET") if fields.len() >= 5 => {
+                if let (Ok(received), Ok(sent)) = (fields[2].parse::<u64>(), fields[3].parse::<u64>()) {
+                    network_sample = Some((fields[1].to_string(), received, sent, fields[4].to_string()));
+                }
+            }
             _ => {}
         }
+    }
+    let adapters = dxgi_adapters();
+    let mut amd_usage = None;
+    let mut nvidia_usage = None;
+    for ((luid, _engine), usage) in &gpu_engine_usage {
+        if let Some((name, vendor)) = adapters.get(luid) {
+            if *vendor == 0x1002 {
+                sensors.igpu_model = name.clone();
+                amd_usage = Some(amd_usage.unwrap_or(0.0_f64).max(*usage));
+            } else if *vendor == 0x10de {
+                nvidia_usage = Some(nvidia_usage.unwrap_or(0.0_f64).max(*usage));
+            }
+        }
+    }
+    if let Some(usage) = amd_usage {
+        sensors.igpu_usage = Some(super::smoothing::smooth_igpu_usage(usage));
+    }
+    if sensors.gpu_usage.is_none() {
+        if let Some(usage) = nvidia_usage {
+            sensors.gpu_usage = Some(super::smoothing::smooth_gpu_usage(usage));
+        }
+    }
+    if !core_samples.is_empty() {
+        sensors.per_core_usage = vec![0.0; sensors.cpu_cores];
+        for (index, usage) in core_samples {
+            if let Some(value) = sensors.per_core_usage.get_mut(index) { *value = usage; }
+        }
+    }
+    if let Some((interface, received, sent, ip_address)) = network_sample {
+        sensors.network = Some(read_network_rates(interface, received, sent, ip_address));
     }
     let now = Instant::now();
     let process_cpu = PROCESS_CPU.get_or_init(|| Mutex::new((None, HashMap::new())));
@@ -93,7 +188,10 @@ pub(super) fn read() -> Sensors {
     previous.0 = Some(now);
     drop(previous);
     sensors.processes.sort_by(|a, b| b.mem_mb.total_cmp(&a.mem_mb));
-    super::smoothing::record_usage_histories(sensors.cpu_usage, &[], None, None);
+    sensors.cpu_usage = super::smoothing::smooth_cpu_usage(sensors.cpu_usage);
+    super::smoothing::record_usage_histories(
+        sensors.cpu_usage, &sensors.per_core_usage, sensors.igpu_usage, sensors.gpu_usage,
+    );
     super::smoothing::record_memory_usage(
         sensors.memory.used_gib,
         sensors.memory.available_gib,
@@ -113,6 +211,150 @@ pub(super) fn read() -> Sensors {
 
 fn number(value: &str) -> Option<f64> { value.trim().parse().ok() }
 
+fn dxgi_adapters() -> &'static HashMap<u64, (String, u32)> {
+    DXGI_ADAPTERS.get_or_init(enumerate_dxgi_adapters)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DxgiLuid { low: u32, high: i32 }
+
+#[repr(C)]
+struct DxgiAdapterDesc1 {
+    description: [u16; 128],
+    vendor_id: u32,
+    device_id: u32,
+    sub_sys_id: u32,
+    revision: u32,
+    dedicated_video_memory: usize,
+    dedicated_system_memory: usize,
+    shared_system_memory: usize,
+    adapter_luid: DxgiLuid,
+    flags: u32,
+}
+
+#[repr(C)]
+struct DxgiGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[link(name = "dxgi")]
+unsafe extern "system" {
+    fn CreateDXGIFactory1(iid: *const DxgiGuid, factory: *mut *mut std::ffi::c_void) -> i32;
+}
+
+fn enumerate_dxgi_adapters() -> HashMap<u64, (String, u32)> {
+    const IID_DXGI_FACTORY1: DxgiGuid = DxgiGuid {
+        data1: 0x770a_ae78,
+        data2: 0xf26f,
+        data3: 0x4dba,
+        data4: [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    };
+    type ComMethod = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+    type EnumAdapters1 = unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        u32,
+        *mut *mut std::ffi::c_void,
+    ) -> i32;
+    type GetDesc1 = unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *mut DxgiAdapterDesc1,
+    ) -> i32;
+
+    let mut adapters = HashMap::new();
+    unsafe {
+        let mut factory = std::ptr::null_mut();
+        if CreateDXGIFactory1(&IID_DXGI_FACTORY1, &mut factory) < 0 || factory.is_null() {
+            return adapters;
+        }
+        let factory_vtable = *(factory as *mut *mut *mut std::ffi::c_void);
+        let enumerate: EnumAdapters1 = std::mem::transmute(*factory_vtable.add(12));
+        let release_factory: ComMethod = std::mem::transmute(*factory_vtable.add(2));
+        for index in 0..32 {
+            let mut adapter = std::ptr::null_mut();
+            if enumerate(factory, index, &mut adapter) < 0 || adapter.is_null() { break; }
+            let adapter_vtable = *(adapter as *mut *mut *mut std::ffi::c_void);
+            // IDXGIAdapter1::GetDesc1 follows IDXGIAdapter's three methods,
+            // so its vtable slot is 10 (slots 0..2 are IUnknown).
+            let get_desc: GetDesc1 = std::mem::transmute(*adapter_vtable.add(10));
+            let release_adapter: ComMethod = std::mem::transmute(*adapter_vtable.add(2));
+            let mut desc: DxgiAdapterDesc1 = std::mem::zeroed();
+            if get_desc(adapter, &mut desc) >= 0 {
+                let length = desc.description.iter().position(|ch| *ch == 0).unwrap_or(desc.description.len());
+                let name = String::from_utf16_lossy(&desc.description[..length]);
+                let luid = (u64::from(desc.adapter_luid.high as u32) << 32)
+                    | u64::from(desc.adapter_luid.low);
+                adapters.insert(luid, (name, desc.vendor_id));
+            }
+            release_adapter(adapter);
+        }
+        release_factory(factory);
+    }
+    adapters
+}
+
+fn read_network_rates(
+    interface: String, received: u64, sent: u64, ip_address: String,
+) -> NetworkInfo {
+    let state = NETWORK_PREVIOUS.get_or_init(|| Mutex::new(None));
+    let mut previous = state.lock().unwrap_or_else(|error| error.into_inner());
+    let now = Instant::now();
+    let (download, upload, peak_download, peak_upload) = match previous.as_ref() {
+        Some(old) if old.interface == interface => {
+            let seconds = now.duration_since(old.sampled_at).as_secs_f64();
+            if seconds > 0.0 {
+                let download = received.saturating_sub(old.received) as f64 / seconds / 1024.0;
+                let upload = sent.saturating_sub(old.sent) as f64 / seconds / 1024.0;
+                (download, upload, download.max(old.peak_download), upload.max(old.peak_upload))
+            } else {
+                (0.0, 0.0, old.peak_download, old.peak_upload)
+            }
+        }
+        _ => (0.0, 0.0, 0.0, 0.0),
+    };
+    *previous = Some(NetworkSnapshot {
+        interface: interface.clone(), received, sent, sampled_at: now,
+        peak_download, peak_upload,
+    });
+    drop(previous);
+    NetworkInfo {
+        interface,
+        ip_address,
+        download_rate: super::smoothing::smooth_net_rx(download),
+        upload_rate: super::smoothing::smooth_net_tx(upload),
+        download_peak: peak_download,
+        upload_peak: peak_upload,
+        download_total: received as f64,
+        upload_total: sent as f64,
+    }
+}
+
+fn read_nvidia_metrics() -> Option<GpuMetrics> {
+    let output = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,name",
+            "--format=csv,noheader,nounits",
+        ])
+        .output().ok()?;
+    if !output.status.success() { return None; }
+    let line = String::from_utf8(output.stdout).ok()?;
+    let mut fields = line.trim().splitn(6, ',').map(str::trim);
+    let temperature = fields.next().and_then(number);
+    let usage = fields.next().and_then(number);
+    let memory_used = fields.next().and_then(number);
+    let memory_total = fields.next().and_then(number);
+    let power = fields.next().and_then(number);
+    let name = fields.next()?.to_string();
+    let memory_usage = match (memory_used, memory_total) {
+        (Some(used), Some(total)) if total > 0.0 => Some((used / total * 100.0).clamp(0.0, 100.0)),
+        _ => None,
+    };
+    Some(GpuMetrics { name, temperature, usage, memory_usage, power })
+}
+
 fn query() -> Option<String> {
     // One PowerShell process per refresh keeps collection simple and avoids
     // adding a native dependency. Values are emitted as invariant numbers.
@@ -127,6 +369,25 @@ if ($cpus.Count -gt 0) {
   $name = ($cpus[0].Name -replace '\|','/').Trim()
   [Console]::WriteLine(('CPU|{0}|{1}|{2}' -f $load.ToString($ci), $cores, $name))
 }
+$gpuEngines = @{}
+Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | ForEach-Object {
+  $match = [regex]::Match($_.Name, 'luid_0x([0-9A-Fa-f]+)_0x([0-9A-Fa-f]+)_phys_\d+_eng_(\d+)_engtype_3D')
+  if ($match.Success) {
+    $high = $match.Groups[1].Value
+    $low = $match.Groups[2].Value
+    $engine = $match.Groups[3].Value
+    $key = "$high|$low|$engine"
+    if (-not $gpuEngines.ContainsKey($key)) { $gpuEngines[$key] = 0.0 }
+    $gpuEngines[$key] += [double]$_.UtilizationPercentage
+  }
+}
+foreach ($key in $gpuEngines.Keys) {
+  $parts = $key -split '\|'
+  [Console]::WriteLine(('GPUENG|0x{0}|0x{1}|{2}|{3}' -f $parts[0], $parts[1], $parts[2], $gpuEngines[$key].ToString($ci)))
+}
+Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Where-Object { $_.Name -ne '_Total' } | ForEach-Object {
+  [Console]::WriteLine(('CORE|{0}|{1}' -f $_.Name, $_.PercentProcessorTime))
+}
 $os = Get-CimInstance Win32_OperatingSystem
 if ($os) {
   $total = [double]$os.TotalVisibleMemorySize * 1024
@@ -137,6 +398,20 @@ if ($os) {
 }
 Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
   [Console]::WriteLine(('DISK|{0}|{1}|{2}' -f $_.DeviceID, $_.Size, $_.FreeSpace))
+}
+$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' |
+  Sort-Object RouteMetric | Select-Object -First 1
+$adapter = if ($route) { Get-NetAdapter -InterfaceIndex $route.InterfaceIndex }
+if (-not $adapter) {
+  $adapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+}
+if ($adapter) {
+  $stats = Get-NetAdapterStatistics -Name $adapter.Name
+  $ip = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 |
+    Where-Object { $_.IPAddress -notlike '169.254*' } | Select-Object -First 1 -ExpandProperty IPAddress
+  if (-not $ip) { $ip = 'N/A' }
+  $name = $adapter.Name -replace '\|','/'
+  [Console]::WriteLine(('NET|{0}|{1}|{2}|{3}' -f $name, $stats.ReceivedBytes, $stats.SentBytes, $ip))
 }
 Get-Process | ForEach-Object {
   $cpu = if ($_.CPU) { [double]$_.CPU } else { 0.0 }
@@ -149,7 +424,19 @@ Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature | Select-Objec
   $c = ([double]$_.CurrentTemperature / 10) - 273.15
   [Console]::WriteLine(('TEMP|{0}' -f $c.ToString($ci)))
 }
+if ($env:ALETOP_QUERY_NVME -eq '1') {
+  Get-PhysicalDisk | Where-Object { $_.BusType -eq 'NVMe' } | Select-Object -First 1 | ForEach-Object {
+    $counter = Get-StorageReliabilityCounter -PhysicalDisk $_
+    if ($counter.Temperature -gt 0) {
+      [Console]::WriteLine(('NVME|{0}' -f $counter.Temperature))
+    }
+  }
+}
 "#;
+    // Storage reliability counters are slower and usually change only every
+    // few seconds, so keep them off most of the faster refreshes.
+    let include_nvme = NVME_QUERY_TICK.fetch_add(1, Ordering::Relaxed) % 4 == 0;
+    let nvme_flag = if include_nvme { "1" } else { "0" };
     let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let powershell = std::path::PathBuf::from(system_root)
         .join("System32")
@@ -158,10 +445,12 @@ Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature | Select-Objec
         .join("powershell.exe");
     let output = Command::new(powershell)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+        .env("ALETOP_QUERY_NVME", nvme_flag)
         .output()
         .or_else(|_| {
             Command::new("powershell.exe")
                 .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+                .env("ALETOP_QUERY_NVME", nvme_flag)
                 .output()
         })
         .ok()?;

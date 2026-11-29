@@ -1,6 +1,7 @@
 // ─── Sensor Data Model ──────────────────────────────────────────────────
 // Aggregates all hardware sensor readings into a single struct.
 
+#[cfg(not(windows))]
 use std::process::Command;
 
 #[cfg(not(windows))]
@@ -200,6 +201,7 @@ fn read_sys_f64(path: &str) -> Option<f64> {
     read_sys(path).and_then(|s| s.parse().ok())
 }
 
+#[cfg(not(windows))]
 fn read_nvidia_temp() -> Option<f64> {
     let output = Command::new("nvidia-smi")
         .args(&["--query-gpu=temperature.gpu", "--format=csv,noheader"])

@@ -93,7 +93,9 @@ fn draw_memory_item(frame: &mut Frame, area: Rect, item: MemoryItem<'_>, total: 
         .constraints([Constraint::Length(1), Constraint::Min(1)])
         .split(area);
     let percent = (item.1 / total * 100.0).clamp(0.0, 100.0);
-    let percent_text = format!("{:>3.0}%", percent);
+    // Repeat the category beside its bar so short/compact panels still make
+    // each percentage clear even when the value row is clipped.
+    let percent_text = format!("{:<9} {:>3.0}%", item.0, percent);
     let value_text = format!("{:.2} GiB", item.1);
     let value = Paragraph::new(Line::from(vec![
             Span::styled(
@@ -106,7 +108,7 @@ fn draw_memory_item(frame: &mut Frame, area: Rect, item: MemoryItem<'_>, total: 
 
     let chart_row = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(5), Constraint::Min(1)])
+        .constraints([Constraint::Length(15), Constraint::Min(1)])
         .split(rows[1]);
     let percent = Paragraph::new(Span::styled(
         percent_text,

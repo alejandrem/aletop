@@ -94,9 +94,9 @@ impl App {
         let (sensor_tx, sensor_rx) = mpsc::sync_channel(1);
         let (fan_result_tx, fan_result_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            // Keep the screen responsive while avoiding a full sensor and
-            // /proc process scan twice per second.
-            let interval = Duration::from_secs(1);
+            // Sensor queries can take longer than the requested interval. Keep
+            // sampling as soon as one finishes instead of adding another wait.
+            let interval = Duration::from_millis(750);
             if sensor_tx.send(sensors::Sensors::read()).is_err() {
                 return;
             }
@@ -109,7 +109,7 @@ impl App {
                 let now = std::time::Instant::now();
                 next_sample += interval;
                 if next_sample <= now {
-                    next_sample = now + interval;
+                    next_sample = now;
                 }
             }
         });
