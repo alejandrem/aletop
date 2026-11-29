@@ -123,7 +123,11 @@ impl App {
             fan_rpm: 3000,
             rpm_buffer: String::new(),
             rpm_editing: false,
-            fan_message: String::new(),
+            fan_message: if cfg!(windows) {
+                "El control de ventiladores aún no está disponible en Windows.".into()
+            } else {
+                String::new()
+            },
             fan_modal: None,
             fan_notice_count: 0,
             sudo_password: String::new(),
@@ -186,6 +190,14 @@ impl App {
     }
 
     fn request_fan_command(&mut self, command: FanCommand) {
+        #[cfg(windows)]
+        {
+            let _ = command;
+            self.fan_message = "El control de ventiladores aún no está disponible en Windows.".into();
+            return;
+        }
+        #[cfg(not(windows))]
+        {
         if self.fan_command_running || self.password_prompt {
             self.fan_message = "A fan command is already in progress".into();
             return;
@@ -199,6 +211,7 @@ impl App {
             expires_at: None,
         });
         self.start_fan_worker(command, None);
+        }
     }
 
     fn submit_sudo_password(&mut self) {

@@ -1,3 +1,5 @@
+#![cfg_attr(windows, allow(dead_code))]
+
 // ─── Smoothing (Moving Average) ─────────────────────────────────────────
 // Applies exponential moving average to sensor readings to reduce
 // visual fluctuations. Uses OnceLock + Mutex for thread safety.

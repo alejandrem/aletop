@@ -3,22 +3,49 @@
 
 use std::process::Command;
 
+#[cfg(not(windows))]
 mod aggregate;
+#[cfg(not(windows))]
 mod cpu_usage;
+#[cfg(not(windows))]
 mod disk;
+#[cfg(not(windows))]
 mod gpu_usage;
+#[cfg(not(windows))]
 mod igpu_usage;
+#[cfg(not(windows))]
 mod memory;
+#[cfg(not(windows))]
 mod network;
+#[cfg(not(windows))]
 mod npu_usage;
+#[cfg(not(windows))]
 mod power_readings;
+#[cfg(not(windows))]
 mod process;
 pub mod smoothing;
 
+#[cfg(not(windows))]
 pub use disk::DiskInfo;
+#[cfg(windows)]
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct DiskInfo { pub mount: String, pub total_gib: f64, pub used_gib: f64, pub available_gib: f64, pub usage_pct: f64 }
+#[cfg(not(windows))]
 pub use memory::MemoryInfo;
+#[cfg(windows)]
+pub struct MemoryInfo { pub total_gib: f64, pub used_gib: f64, pub available_gib: f64, pub cached_gib: f64, pub free_gib: f64 }
+#[cfg(not(windows))]
 pub use network::NetworkInfo;
+#[cfg(windows)]
+#[allow(dead_code)]
+pub struct NetworkInfo { pub interface: String, pub ip_address: String, pub download_rate: f64, pub upload_rate: f64, pub download_peak: f64, pub upload_peak: f64, pub download_total: f64, pub upload_total: f64 }
+#[cfg(not(windows))]
 pub use process::ProcessInfo;
+#[cfg(windows)]
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct ProcessInfo { pub pid: u32, pub name: String, pub user: String, pub mem_pct: f64, pub cpu_pct: f64, pub mem_mb: f64 }
 
 pub struct Sensors {
     pub cpu_temp: Option<f64>,
@@ -82,6 +109,7 @@ impl Sensors {
         }
     }
 
+    #[cfg(not(windows))]
     pub fn read() -> Self {
         let temps = read_temperatures();
         smoothing::record_temperature_usage([
@@ -149,16 +177,25 @@ impl Sensors {
             load_avg: system.load_avg,
         }
     }
+
+    #[cfg(windows)]
+    pub fn read() -> Self { windows::read() }
 }
 
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(windows))]
 fn read_sys(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+#[cfg(not(windows))]
 fn read_sys_i64(path: &str) -> Option<i64> {
     read_sys(path).and_then(|s| s.parse().ok())
 }
 
+#[cfg(not(windows))]
 fn read_sys_f64(path: &str) -> Option<f64> {
     read_sys(path).and_then(|s| s.parse().ok())
 }
@@ -175,6 +212,7 @@ fn read_nvidia_temp() -> Option<f64> {
         .ok()
 }
 
+#[cfg(not(windows))]
 struct Temps {
     cpu: Option<f64>,
     igpu: Option<f64>,
@@ -184,6 +222,7 @@ struct Temps {
     chipset: Option<f64>,
 }
 
+#[cfg(not(windows))]
 fn read_temperatures() -> Temps {
     Temps {
         cpu: read_hwmon_temp(&["tctl", "tdie", "cpu", "package", "coretemp"]),
@@ -197,6 +236,7 @@ fn read_temperatures() -> Temps {
 
 // hwmonN numbering changes across boots and kernel/device configurations.
 // Resolve a sensor by its stable hwmon name or temp label instead.
+#[cfg(not(windows))]
 fn read_hwmon_temp(needles: &[&str]) -> Option<f64> {
     let entries = std::fs::read_dir("/sys/class/hwmon").ok()?;
     for entry in entries.filter_map(Result::ok) {
@@ -219,12 +259,14 @@ fn read_hwmon_temp(needles: &[&str]) -> Option<f64> {
     None
 }
 
+#[cfg(not(windows))]
 struct Battery {
     pct: Option<i64>,
     status: Option<String>,
     time_remaining: Option<String>,
 }
 
+#[cfg(not(windows))]
 fn read_battery() -> Battery {
     let time_sec = read_sys_i64("/sys/class/power_supply/BAT0/time_to_empty_now");
     let time_remaining = time_sec.and_then(|sec| {
@@ -244,11 +286,13 @@ fn read_battery() -> Battery {
     }
 }
 
+#[cfg(not(windows))]
 struct Fans {
     fan1: Option<i64>,
     fan2: Option<i64>,
 }
 
+#[cfg(not(windows))]
 fn read_fans() -> Fans {
     Fans {
         fan1: read_hwmon_fan(1),
@@ -256,6 +300,7 @@ fn read_fans() -> Fans {
     }
 }
 
+#[cfg(not(windows))]
 fn read_hwmon_fan(number: u8) -> Option<i64> {
     let entries = std::fs::read_dir("/sys/class/hwmon").ok()?;
     let file = format!("fan{number}_input");

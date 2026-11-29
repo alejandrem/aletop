@@ -1,6 +1,6 @@
-# Ale Top
+# Aletop
 
-Monitor de sistema para Linux, escrito en Rust y con una interfaz de terminal inspirada en **btop**. Muestra uso de CPU y núcleos, memoria, discos, red, procesos, batería, temperaturas, ventiladores y consumo cuando el hardware expone esas lecturas.
+Monitor de sistema escrito en Rust y con una interfaz de terminal inspirada en **btop**. En Linux muestra uso de CPU y núcleos, memoria, discos, red, procesos, batería, temperaturas, ventiladores y consumo cuando el hardware expone esas lecturas. Windows tiene una primera versión de monitoreo descrita abajo.
 
 El proyecto también conserva el binario `fanctl` para controlar ventiladores HP compatibles; Ale Top es solo de monitoreo y no cambia la configuración del equipo.
 
@@ -58,6 +58,19 @@ La lista de procesos se ordena por actividad de CPU desde la lectura anterior. E
 ## Estado del proyecto
 
 Ale Top es un monitor inspirado en btop, no un clon completo: todavía no incluye toda la configuración, navegación, filtros ni personalización de btop.
-# aletop
-# aletop
-# aletop
+## Windows
+
+La primera versión para Windows usa PowerShell y clases CIM integradas para leer
+carga de CPU, memoria, discos locales, procesos, tiempo encendido y porcentaje
+de batería cuando Windows la expone. Abre PowerShell en la carpeta del proyecto
+y ejecuta:
+
+```powershell
+cargo build --release --bin aletop
+.\target\release\aletop.exe
+```
+
+Las temperaturas dependen del hardware y sus controladores. En esta primera
+versión no están disponibles las tasas de red ni varias lecturas específicas de
+Linux. El control de ventiladores está deshabilitado en Windows mientras se
+investiga una interfaz compatible con cada modelo.
