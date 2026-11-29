@@ -1,78 +1,93 @@
-# Aletop
+<div align="center">
+  <h1>Aletop</h1>
+  <p>Monitor de sistema para Linux y Windows, escrito en Rust y con una interfaz de terminal inspirada en <strong>btop</strong>.</p>
+  <p>
+    <a href="LICENSE">Licencia Apache 2.0</a> ·
+    <a href="CONTRIBUTING.md">Cómo contribuir</a>
+  </p>
+</div>
 
-Monitor de sistema escrito en Rust y con una interfaz de terminal inspirada en **btop**. En Linux muestra uso de CPU y núcleos, memoria, discos, red, procesos, batería, temperaturas, ventiladores y consumo cuando el hardware expone esas lecturas. Windows tiene una primera versión de monitoreo descrita abajo.
+<p align="center">
+  <img src="assets/linux.png" alt="Captura de Aletop en Linux" width="48%">
+  <img src="assets/windows.png" alt="Captura de Aletop en Windows" width="48%">
+</p>
 
-El proyecto también conserva el binario `fanctl` para controlar ventiladores HP compatibles; Ale Top es solo de monitoreo y no cambia la configuración del equipo.
+<hr>
 
-## Requisitos
+<h2>Funciones</h2>
 
-- Linux con `/proc` y `/sys` montados.
-- Rust estable (edition 2024).
-- Terminal compatible con crossterm para la interfaz interactiva.
-- Opcional: `nvidia-smi` para lecturas de GPU NVIDIA y `ip` para mostrar la dirección IPv4.
+<ul>
+  <li><strong>Linux:</strong> uso de CPU y núcleos, memoria, discos, red, procesos, batería, temperaturas, ventiladores y consumo cuando el hardware expone esas lecturas.</li>
+  <li><strong>Windows:</strong> primera versión de monitoreo con CPU e hilos lógicos, memoria, discos locales, procesos, tiempo encendido, batería y estadísticas de red.</li>
+  <li>El proyecto también incluye el binario <code>fanctl</code> para controlar ventiladores HP compatibles con Linux. Aletop es solo de monitoreo y no cambia la configuración del equipo.</li>
+</ul>
 
-## Compilar y ejecutar
+<h2>Requisitos</h2>
 
-Desde este directorio:
+<ul>
+  <li>Rust estable con edition 2024.</li>
+  <li>Una terminal compatible con crossterm para la interfaz interactiva.</li>
+  <li>Linux: sistema con <code>/proc</code> y <code>/sys</code> montados.</li>
+  <li>Opcional en Linux: <code>nvidia-smi</code> para lecturas de GPU NVIDIA y <code>ip</code> para mostrar la dirección IPv4.</li>
+</ul>
 
-```sh
-cargo build --release --bin aletop
-cargo run --release --bin aletop
-```
+<h2>Compilar y ejecutar Aletop</h2>
 
-El ejecutable queda en `target/release/aletop`. En una terminal, presiona `q` o `Esc` para salir. Si la salida no es una terminal, Ale Top imprime un resumen de las lecturas disponibles.
+<p>Desde la carpeta del proyecto:</p>
 
-Para instalarlo como comando `aletop` en tu usuario, ejecuta desde este directorio:
+<pre><code>cargo build --release --bin aletop
+cargo run --release --bin aletop</code></pre>
 
-```sh
-bash install-aletop.sh
-```
+<p>El ejecutable queda en <code>target/release/aletop</code>. Presiona <code>q</code> o <code>Esc</code> para salir. Si la salida no es una terminal, Aletop imprime un resumen de las lecturas disponibles.</p>
 
-El instalador usa `cargo install` y coloca el comando en `~/.cargo/bin`. Si tu terminal no encuentra `aletop`, agrega `~/.cargo/bin` a tu `PATH` y abre una terminal nueva.
+<h3>Instalar en Linux</h3>
 
-En el panel de ventiladores puedes hacer clic en `AUTO`, `MAX`, ajustar RPM con `−`/`+` y aplicar hasta 6000 RPM. Los atajos son `F1` (AUTO), `F2` (MAX) y `F3` para escribir RPM y confirmar con `Enter`. Al pulsar un modo aparece inmediatamente un modal de progreso, que luego muestra el resultado. Si `sudo` necesita autenticación, la contraseña se captura oculta dentro de ese modal.
+<p>Para instalar Aletop como comando del usuario:</p>
 
-Para compilar la herramienta de ventiladores por separado:
+<pre><code>bash install-aletop.sh</code></pre>
 
-```sh
-cargo build --release --bin fanctl
-```
+<p>El instalador usa <code>cargo install</code> y coloca el comando en <code>~/.cargo/bin</code>. Si la terminal no encuentra <code>aletop</code>, agrega esa carpeta a tu <code>PATH</code> y abre una terminal nueva.</p>
 
-`fanctl` controla laptops HP compatibles con Linux y el módulo `hp-wmi` (para RPM exactos, el driver debe exponer `fan1_target` y `fan2_target`):
+<h2>Control de ventiladores en Linux</h2>
 
-```sh
-sudo ./target/release/fanctl status
+<p>En el panel puedes pulsar <code>AUTO</code>, <code>MAX</code>, ajustar RPM con <code>−</code>/<code>+</code> y aplicar hasta 6000 RPM. Los atajos son <code>F1</code> (AUTO), <code>F2</code> (MAX) y <code>F3</code> para escribir RPM y confirmar con <code>Enter</code>. La interfaz muestra un modal de progreso y captura de forma oculta la contraseña cuando <code>sudo</code> la solicita.</p>
+
+<p>Para compilar la herramienta por separado:</p>
+
+<pre><code>cargo build --release --bin fanctl</code></pre>
+
+<p><code>fanctl</code> requiere una laptop HP compatible con Linux y el módulo <code>hp-wmi</code>. Para mostrar RPM exactas, el controlador debe exponer <code>fan1_target</code> y <code>fan2_target</code>.</p>
+
+<pre><code>sudo ./target/release/fanctl status
 sudo ./target/release/fanctl rpm 3000
 sudo ./target/release/fanctl auto
-sudo ./target/release/fanctl max
-```
+sudo ./target/release/fanctl max</code></pre>
 
-Los cambios manuales pueden tardar varios segundos en reflejarse. Usa `auto` para devolver el control al firmware.
+<p>Los cambios manuales pueden tardar varios segundos en reflejarse. Usa <code>auto</code> para devolver el control al firmware.</p>
 
-## Sensores y compatibilidad
+<h2>Sensores y compatibilidad</h2>
 
-Los datos generales se leen de `/proc` y `/sys`. Las temperaturas y RPM se buscan entre los dispositivos hwmon disponibles, así que no dependen del número variable `hwmonN`. La disponibilidad y los nombres de sensores dependen del kernel, los controladores y el hardware; las lecturas ausentes se muestran como `N/A` o se omiten.
+<p>En Linux, los datos generales se leen de <code>/proc</code> y <code>/sys</code>. Las temperaturas y RPM se buscan entre los dispositivos hwmon disponibles, así que no dependen del número variable <code>hwmonN</code>. La disponibilidad y los nombres de sensores dependen del kernel, los controladores y el hardware; las lecturas ausentes se muestran como <code>N/A</code> o se omiten.</p>
 
-La lista de procesos se ordena por actividad de CPU desde la lectura anterior. En la primera actualización todavía no hay una lectura previa, por lo que el uso de CPU de los procesos aparece en cero.
+<p>La lista de procesos se ordena por actividad de CPU desde la lectura anterior. En la primera actualización todavía no hay una lectura previa, por lo que su uso de CPU aparece en cero.</p>
 
-## Estado del proyecto
+<h2>Windows</h2>
 
-Ale Top es un monitor inspirado en btop, no un clon completo: todavía no incluye toda la configuración, navegación, filtros ni personalización de btop.
-## Windows
+<p>La versión para Windows usa PowerShell y clases CIM integradas para leer carga de CPU e hilos lógicos, memoria, discos locales, procesos, tiempo encendido, porcentaje de batería cuando Windows la expone y estadísticas de red. Si está disponible <code>nvidia-smi</code>, también muestra uso, memoria, temperatura y potencia de la GPU NVIDIA.</p>
 
-La versión para Windows usa PowerShell y clases CIM integradas para leer carga
-de CPU e hilos lógicos, memoria, discos locales, procesos, tiempo encendido,
-porcentaje de batería cuando Windows la expone y estadísticas de red. Si está
-disponible `nvidia-smi`, también muestra uso, memoria, temperatura y potencia de
-la GPU NVIDIA. Abre PowerShell en la carpeta del proyecto y ejecuta:
+<pre><code>cargo build --release --bin aletop
+.\target\release\aletop.exe</code></pre>
 
-```powershell
-cargo build --release --bin aletop
-.\target\release\aletop.exe
-```
+<p>Las temperaturas dependen del hardware y sus controladores. Algunas métricas específicas de Linux y el uso de la GPU integrada pueden no estar disponibles. El control de ventiladores está deshabilitado en Windows mientras se investiga una interfaz compatible con cada modelo.</p>
 
-Las temperaturas dependen del hardware y sus controladores. Las lecturas de
-GPU NVIDIA requieren `nvidia-smi`; algunas métricas específicas de Linux y el
-uso de la GPU integrada pueden no estar disponibles. El control de ventiladores
-está deshabilitado en Windows mientras se investiga una interfaz compatible con
-cada modelo.
+<h2>Estado del proyecto</h2>
+
+<p>Aletop es un monitor inspirado en btop, no un clon completo: todavía no incluye toda la configuración, navegación, filtros ni personalización de btop.</p>
+
+<h2>Contribuir</h2>
+
+<p>Consulta <a href="CONTRIBUTING.md">CONTRIBUTING.md</a> para preparar el proyecto, reportar problemas y enviar cambios.</p>
+
+<h2>Licencia</h2>
+
+<p>Este proyecto se distribuye bajo la licencia <a href="LICENSE">Apache License, Version 2.0</a>. Las dependencias de terceros conservan sus propias licencias.</p>
